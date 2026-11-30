@@ -6,7 +6,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { handleAuthRoute, initAuth, isAuthed, PUBLIC_LOG, sameOrigin } from "./auth.js";
+import { handleAuthRoute, initAuth, isAuthed, PUBLIC_LOG, recordVisit, sameOrigin } from "./auth.js";
 import { attachBadgeLink } from "./badge-link.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -35,15 +35,16 @@ const SECURITY_HEADERS = {
   "Referrer-Policy": "same-origin",
 };
 
-function serveFile(res: http.ServerResponse, rel: string): void {
+function serveFile(req: http.IncomingMessage, res: http.ServerResponse, rel: string, extraHeaders: Record<string, string> = {}): void {
   const fullPath = path.join(PUBLIC_DIR, path.normalize(rel).replace(/^(\.\.[/\\])+/, ""));
   if (!fullPath.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
     res.writeHead(404, { "Content-Type": "text/plain", ...SECURITY_HEADERS });
-    res.end("Not found");
+    res.end(req.method === "HEAD" ? "" : "Not found");
     return;
   }
   const ext = path.extname(fullPath);
-  res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-cache", ...SECURITY_HEADERS });
+  res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-cache", ...SECURITY_HEADERS, ...extraHeaders });
+  if (req.method === "HEAD") { res.end(); return; }
   fs.createReadStream(fullPath).pipe(res);
 }
 
@@ -56,8 +57,14 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse): Promi
     return;
   }
   if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405, SECURITY_HEADERS); res.end(); return; }
-  if (p === "/login") { serveFile(res, "/login.html"); return; }
-  if (OPEN_PATHS.has(p)) { serveFile(res, p); return; }
+  if (p === "/login" || p === "/login.html") {
+    const cookieHeader = recordVisit(req);
+    const headers: Record<string, string> = { "Cache-Control": "no-store" };
+    if (cookieHeader) headers["Set-Cookie"] = cookieHeader;
+    serveFile(req, res, "/login.html", headers);
+    return;
+  }
+  if (OPEN_PATHS.has(p)) { serveFile(req, res, p); return; }
 
   if (!isAuthed(req)) {
     if (p === "/" || p.endsWith(".html")) {
@@ -68,7 +75,7 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse): Promi
     res.end(p === "/" ? "" : "Sign in required");
     return;
   }
-  serveFile(res, p === "/" ? "/index.html" : p);
+  serveFile(req, res, p === "/" ? "/index.html" : p);
 }
 
 await initAuth();

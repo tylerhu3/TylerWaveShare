@@ -346,6 +346,7 @@ table.attempts { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.attempts th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 table.attempts td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: pre-line; }
 table.attempts td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+table.attempts .res-visit td.res { color: var(--accent); }
 table.attempts .res-success td.res { color: var(--green); }
 table.attempts .res-failure td.res { color: var(--red); }
 table.attempts .res-locked td.res { color: var(--amber); }

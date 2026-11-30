@@ -48,11 +48,11 @@ For a dedicated Raspberry Pi 2 host that auto-connects to the Waveshare badge ov
 bash pi/setup.sh
 ```
 
-- **Attempt log:** every sign-in (success, wrong password, blocked, sign-out) is appended to
-  `data/login-attempts.jsonl` with IP (`CF-Connecting-IP`), Cloudflare geo headers, reverse DNS, request headers
-  (auth/cookie headers redacted; `Content-Length` and body-digest headers omitted), and a browser fingerprint from the
-  login page (timezone, languages, screen, GPU, CPU/RAM, canvas hash, UA client hints, battery). Passwords, usernames,
-  and any password-derived metadata (such as length) are never stored or shown. The log is shown on `/login`
+- **Access log:** every visit to `/login` and every sign-in attempt (visit, success, wrong password, blocked, sign-out)
+  is appended to `data/login-attempts.jsonl` with IP (`CF-Connecting-IP`), Cloudflare geo headers, reverse DNS, request
+  headers (auth/cookie headers redacted; `Content-Length` and body-digest headers omitted), and a browser fingerprint
+  from the login page (timezone, languages, screen, GPU, CPU/RAM, canvas hash, UA client hints, battery). Passwords,
+  usernames, and any password-derived metadata (such as length) are never stored or shown. The log is shown on `/login`
   (and via **Access Log** in the controller header).
 - **Public by default:** anyone who opens `/login` sees the table, including your own sign-ins and IP.
   `SM_PUBLIC_LOG=0` shows it only after signing in.

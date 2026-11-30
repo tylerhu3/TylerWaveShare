@@ -1,6 +1,6 @@
 // Password login for exposing the page through a Cloudflare Tunnel.
-// Every login attempt is appended to data/login-attempts.jsonl with all the
-// identifying data the request (and the login page's fingerprint script) carries.
+// Every login-page visit and login attempt is appended to data/login-attempts.jsonl
+// with all the identifying data the request (and the login page's fingerprint script) carries.
 // Lockouts are rebuilt from that log on boot, so restarting does not reset them.
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
@@ -14,6 +14,9 @@ const AUTH_FILE = path.join(DATA_DIR, "auth.json");
 
 const SESSION_MS = Number(process.env.SM_SESSION_HOURS || 12) * 3600_000;
 const COOKIE = "sm_session";
+const VISIT_COOKIE = "sm_visit";
+const VISIT_TTL_MS = 60_000;
+const MAX_PENDING_VISITS = 500;
 
 // Per-IP backoff: FREE_FAILS mistakes, then BASE_LOCK_MS doubling each further failure.
 const FREE_FAILS = 3;
@@ -32,7 +35,7 @@ const GLOBAL_MAX_LOCK_MS = 3600_000;
 const KEEP_IN_MEMORY = 1000;
 export const PUBLIC_LOG = process.env.SM_PUBLIC_LOG !== "0";
 
-export type Result = "success" | "failure" | "locked" | "logout";
+export type Result = "visit" | "success" | "failure" | "locked" | "logout";
 
 export interface Attempt {
   id: string;
@@ -67,6 +70,7 @@ const attempts: Attempt[] = [];
 const ipState = new Map<string, IpState>();
 const globalFails: number[] = [];
 const sessions = new Map<string, { ip: string; expires: number }>();
+const pendingVisits = new Map<string, { attempt: Attempt; ip: string; expires: number }>();
 
 // ---------- password ----------
 
@@ -120,7 +124,7 @@ export async function initAuth(): Promise<void> {
         const { attempt: a, changed } = sanitizeAttempt(JSON.parse(line));
         if (changed) dirty = true;
         cleanedLines.push(JSON.stringify(a));
-        // A later line with the same id is the reverse-DNS update for that attempt.
+        // A later line with the same id is an update (reverse-DNS or visit fingerprint) for that entry.
         const i = byId.get(a.id);
         if (i !== undefined) { attempts[i] = a; continue; }
         byId.set(a.id, attempts.push(a) - 1);
@@ -333,6 +337,22 @@ function record(req: http.IncomingMessage, result: Result, extra: Partial<Attemp
   return a;
 }
 
+export function recordVisit(req: http.IncomingMessage): string | undefined {
+  const a = record(req, "visit", {});
+  if (req.method === "HEAD") return undefined;
+  const now = Date.now();
+  for (const [k, v] of pendingVisits) {
+    if (v.expires < now) pendingVisits.delete(k);
+  }
+  if (pendingVisits.size >= MAX_PENDING_VISITS) {
+    const oldest = pendingVisits.keys().next().value;
+    if (oldest) pendingVisits.delete(oldest);
+  }
+  const token = crypto.randomBytes(24).toString("base64url");
+  pendingVisits.set(token, { attempt: a, ip: a.ip, expires: now + VISIT_TTL_MS });
+  return visitCookie(req, token, Math.floor(VISIT_TTL_MS / 1000));
+}
+
 export function recentAttempts(limit = 200): Attempt[] {
   return attempts.slice(-limit).reverse();
 }
@@ -359,6 +379,10 @@ export function isAuthed(req: http.IncomingMessage): boolean {
 
 function cookie(req: http.IncomingMessage, value: string, maxAgeSec: number): string {
   return `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${isHttps(req) ? "; Secure" : ""}`;
+}
+
+function visitCookie(req: http.IncomingMessage, value: string, maxAgeSec: number): string {
+  return `${VISIT_COOKIE}=${value}; Path=/auth/visit; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${isHttps(req) ? "; Secure" : ""}`;
 }
 
 // ---------- handlers ----------
@@ -430,8 +454,31 @@ function handleLogout(req: http.IncomingMessage, res: http.ServerResponse): void
   json(res, 200, { ok: true }, { "Set-Cookie": cookie(req, "", 0) });
 }
 
+async function handleVisit(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  if (!sameOrigin(req)) { json(res, 403, { error: "bad origin" }); return; }
+  const clear = visitCookie(req, "", 0);
+  const token = parseCookies(req)[VISIT_COOKIE];
+  const pending = token ? pendingVisits.get(token) : undefined;
+  if (token) pendingVisits.delete(token);
+  if (!pending || pending.expires < Date.now() || pending.ip !== clientIp(req).ip) {
+    json(res, 200, { ok: false }, { "Set-Cookie": clear });
+    return;
+  }
+  let body: { client?: unknown } = {};
+  try { body = JSON.parse(await readBody(req)); } catch { /* ignore malformed body */ }
+  const client = sanitizeClient(body.client) as Record<string, unknown> | undefined;
+  const fingerprint = typeof client?.fingerprint === "string" ? client.fingerprint : undefined;
+  if (client) {
+    pending.attempt.client = client;
+    if (fingerprint) pending.attempt.fingerprint = fingerprint;
+    fs.appendFileSync(LOG_FILE, JSON.stringify(pending.attempt) + "\n", { mode: 0o600 });
+  }
+  json(res, 200, { ok: true }, { "Set-Cookie": clear });
+}
+
 /** Returns true when it handled the request. */
 export async function handleAuthRoute(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<boolean> {
+  if (pathname === "/auth/visit" && req.method === "POST") { await handleVisit(req, res); return true; }
   if (pathname === "/auth/login" && req.method === "POST") { await handleLogin(req, res); return true; }
   if (pathname === "/auth/logout" && req.method === "POST") { handleLogout(req, res); return true; }
   if (pathname === "/auth/status" && req.method === "GET") {

@@ -1,5 +1,5 @@
-// Login page: collects a browser fingerprint to send with each attempt and
-// renders the attempt log. Log values are attacker-controlled, so only textContent.
+// Login page: collects a browser fingerprint to send with each visit/attempt and
+// renders the access log. Log values are attacker-controlled, so only textContent.
 const $ = (id) => document.getElementById(id);
 
 async function sha256(text) {
@@ -196,7 +196,7 @@ async function loadLog() {
   const { attempts } = await r.json();
   const tbody = $("logBody");
   tbody.replaceChildren();
-  const counts = { success: 0, failure: 0, locked: 0 };
+  const counts = { visit: 0, success: 0, failure: 0, locked: 0 };
   for (const a of attempts) {
     counts[a.result] = (counts[a.result] || 0) + 1;
     const tr = document.createElement("tr");
@@ -223,8 +223,19 @@ async function loadLog() {
     tr.append(detail);
     tbody.append(tr);
   }
-  $("logCount").textContent = `${attempts.length} shown · ${counts.success} ok · ${counts.failure} wrong · ${counts.locked} blocked`;
+  $("logCount").textContent = `${attempts.length} shown · ${counts.visit} visits · ${counts.success} ok · ${counts.failure} wrong · ${counts.locked} blocked`;
 }
 
-refreshStatus();
+const statusReady = refreshStatus();
+(async () => {
+  try {
+    const r = await fetch("/auth/visit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: await clientInfo }),
+    });
+    const s = await statusReady;
+    if (r.ok && (s.publicLog || s.authed)) loadLog();
+  } catch {}
+})();
 setInterval(loadLog, 15000);
