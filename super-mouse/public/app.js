@@ -41,9 +41,20 @@ const typeClearBtn = $("typeClearBtn");
 const typeStats = $("typeStats");
 const themeToggleBtn = $("themeToggleBtn");
 const serialHint = $("serialHint");
+const debugCard = $("debugCard");
+const debugSummaryPill = $("debugSummaryPill");
+const debugDiagBtn = $("debugDiagBtn");
+const debugCopyBtn = $("debugCopyBtn");
+const debugClearBtn = $("debugClearBtn");
+const debugVerbose = $("debugVerbose");
+const debugAutoScroll = $("debugAutoScroll");
+const debugMeta = $("debugMeta");
+const debugLog = $("debugLog");
 
 const THEME_STORAGE_KEY = "super-mouse-theme";
 const PINCH_STORAGE_KEY = "super-mouse-pinch-mode";
+const DEBUG_OPEN_STORAGE_KEY = "super-mouse-debug-open";
+const MAX_UI_LOGS = 400;
 const HID_MINUS = 0x2D;
 const HID_EQUAL = 0x2E;
 const PINCH_KEY_STEP = 28;      // normalized deltaY per Cmd +/- tap
@@ -57,8 +68,121 @@ let typeSendAbort = false;
 // Shared link: WebSocket to the server, which holds the badge's USB port
 let ws = null;
 let wsRetryMs = 500;
-let link = { usb: false, live: false, ble: false, peer: "", batt: -1, clients: 0, auto: true, error: "", path: "" };
+let link = {
+  usb: false, live: false, ble: false, peer: "", batt: -1, clients: 0, auto: true, error: "", path: "",
+  rxLines: 0, smLines: 0, lastStatusMs: 0, inflight: 0, ports: [],
+};
 let sentInput = false; // this tab sent input since its last release
+
+// Debug log state (combines server-streamed entries and client-side events)
+const logEntries = [];
+const seenServerLogIds = new Set();
+let lastClientDropLogMs = 0;
+let clientDroppedCount = 0;
+
+function formatTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(11, 23);
+  const pad = (n, w = 2) => String(n).padStart(w, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+function makeLogRow(entry) {
+  const row = document.createElement("div");
+  row.className = `log-row lvl-${entry.level}`;
+  const ts = document.createElement("span");
+  ts.className = "log-ts";
+  ts.textContent = formatTime(entry.ts);
+  const src = document.createElement("span");
+  src.className = "log-src";
+  src.textContent = `[${entry.src}]`;
+  const msg = document.createElement("span");
+  msg.className = "log-msg";
+  msg.textContent = entry.msg;
+  row.append(ts, src, msg);
+  return row;
+}
+
+function updateDebugSummary() {
+  if (!debugSummaryPill) return;
+  let errors = 0;
+  let warns = 0;
+  for (const e of logEntries) {
+    if (e.level === "error") errors += 1;
+    else if (e.level === "warn") warns += 1;
+  }
+  const parts = [`${logEntries.length} ${logEntries.length === 1 ? "entry" : "entries"}`];
+  if (errors) parts.push(`${errors} err`);
+  if (warns) parts.push(`${warns} warn`);
+  debugSummaryPill.textContent = parts.join(" · ");
+  debugSummaryPill.className = errors ? "pill err" : warns ? "pill warn" : "pill";
+}
+
+function renderDebugLogFull() {
+  if (!debugLog) return;
+  const verbose = !!(debugVerbose && debugVerbose.checked);
+  debugLog.textContent = "";
+  const frag = document.createDocumentFragment();
+  for (const entry of logEntries) {
+    if (entry.level === "debug" && !verbose) continue;
+    frag.appendChild(makeLogRow(entry));
+  }
+  debugLog.appendChild(frag);
+  if (debugAutoScroll && debugAutoScroll.checked) {
+    debugLog.scrollTop = debugLog.scrollHeight;
+  }
+  updateDebugSummary();
+}
+
+function appendLogEntry(entry, mirrorConsole = true) {
+  if (typeof entry.id === "number") {
+    if (seenServerLogIds.has(entry.id)) return;
+    seenServerLogIds.add(entry.id);
+    if (seenServerLogIds.size > MAX_UI_LOGS * 2) {
+      const oldest = seenServerLogIds.values().next().value;
+      if (oldest !== undefined) seenServerLogIds.delete(oldest);
+    }
+  }
+  logEntries.push(entry);
+  while (logEntries.length > MAX_UI_LOGS) logEntries.shift();
+
+  if (mirrorConsole) {
+    const text = `[SuperMouse][${entry.src}] ${entry.msg}`;
+    if (entry.level === "error") console.error(text);
+    else if (entry.level === "warn") console.warn(text);
+    else if (entry.level === "debug") console.debug(text);
+    else console.info(text);
+  }
+
+  const verbose = !!(debugVerbose && debugVerbose.checked);
+  if (debugLog && (entry.level !== "debug" || verbose)) {
+    debugLog.appendChild(makeLogRow(entry));
+    while (debugLog.childNodes.length > MAX_UI_LOGS) debugLog.removeChild(debugLog.firstChild);
+    if (debugAutoScroll && debugAutoScroll.checked) {
+      debugLog.scrollTop = debugLog.scrollHeight;
+    }
+  }
+  updateDebugSummary();
+}
+
+function clientLog(level, src, msg) {
+  appendLogEntry({ ts: new Date().toISOString(), level, src, msg }, true);
+}
+
+function renderDebugMeta() {
+  if (!debugMeta) return;
+  const wsStates = ["CONNECTING", "OPEN", "CLOSING", "CLOSED"];
+  const wsSt = ws ? (wsStates[ws.readyState] || String(ws.readyState)) : "NONE";
+  const ports = Array.isArray(link.ports) ? link.ports : [];
+  const portText = ports.length
+    ? ports.map((p) => `${p.path}(${p.vid || "?"}:${p.pid || "?"})`).join(", ")
+    : "none";
+  const age = link.lastStatusMs ? `${Math.max(0, Math.round((Date.now() - link.lastStatusMs) / 100) / 10)}s ago` : "never";
+  debugMeta.textContent =
+    `WS=${wsSt} | USB=${link.usb ? link.path || "open" : "disconnected"} | Live=${link.live} (last @SM: ${age}, @SM=${link.smLines || 0}, lines=${link.rxLines || 0}) | ` +
+    `BLE=${link.ble ? (link.peer || "connected") : "off/adv"} | Inflight=${link.inflight || 0} | Auto=${link.auto} | Ports=[${portText}]` +
+    (link.error ? ` | Error="${link.error}"` : "");
+}
 
 // Mouse state (leading-edge throttled, paced to the BLE connection interval)
 let mouseButtons = 0;
@@ -134,7 +258,16 @@ function wsBacklogged() {
 // The server drops input while the badge is not reporting status (no stale
 // replay); checking here too just saves the round trip.
 function sendBin(arr) {
-  if (!badgeLive()) return;
+  if (!badgeLive()) {
+    clientDroppedCount += 1;
+    const now = performance.now();
+    if (now - lastClientDropLogMs >= 5000) {
+      lastClientDropLogMs = now;
+      clientLog("debug", "client", `Skipped ${clientDroppedCount} input frame(s): wsOpen=${wsOpen()} usb=${link.usb} live=${link.live}`);
+      clientDroppedCount = 0;
+    }
+    return;
+  }
   const src = arr instanceof ArrayBuffer ? new Uint8Array(arr) : arr;
   if (src[0] === OP_RELEASE) sentInput = false;
   else sentInput = true;
@@ -345,37 +478,77 @@ function renderLink() {
     : "Badge link is off. Click Connect Badge (USB).";
   else if (!live) serialHint.textContent = "Connected. Open Super Mouse on the badge.";
   else serialHint.textContent = `Connected on the host computer (${link.path}). Shared with every signed-in tab.`;
+  if (debugDiagBtn) debugDiagBtn.disabled = !up;
+  renderDebugMeta();
+}
+
+function logStateTransitions(prev, next) {
+  if (prev.usb !== next.usb || prev.path !== next.path) {
+    clientLog("info", "client", `State USB: ${prev.usb ? prev.path : "down"} -> ${next.usb ? next.path : "down"}`);
+  }
+  if (prev.live !== next.live) {
+    clientLog(next.live ? "info" : "warn", "client", `State Live: ${prev.live} -> ${next.live}`);
+  }
+  if (prev.ble !== next.ble || prev.peer !== next.peer) {
+    clientLog("info", "client", `State BLE: ${next.ble ? `connected (${next.peer || "unknown"})` : "not connected"}`);
+  }
+  if (next.error && next.error !== prev.error) {
+    clientLog("warn", "client", `Server error: ${next.error}`);
+  }
 }
 
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const sock = new WebSocket(`${proto}//${location.host}/ws`);
+  const url = `${proto}//${location.host}/ws`;
+  clientLog("info", "ws", `Connecting WebSocket ${url}...`);
+  const sock = new WebSocket(url);
   sock.binaryType = "arraybuffer";
   ws = sock;
+  renderLink();
   sock.addEventListener("open", () => {
     wsRetryMs = 500;
+    clientLog("info", "ws", `WebSocket open (${url})`);
     renderLink();
+  });
+  sock.addEventListener("error", () => {
+    clientLog("warn", "ws", "WebSocket error event");
   });
   sock.addEventListener("message", (e) => {
     if (typeof e.data !== "string") return;
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === "logs" && Array.isArray(msg.entries)) {
+      for (const entry of msg.entries) appendLogEntry(entry, false);
+      return;
+    }
+    if (msg.type === "log" && msg.entry) {
+      appendLogEntry(msg.entry, true);
+      return;
+    }
     if (msg.type !== "state") return;
+    const prev = link;
     const wasLive = badgeLive();
     link = msg;
+    logStateTransitions(prev, msg);
     if (wasLive && !badgeLive()) releaseLocalState();
     renderLink();
   });
-  sock.addEventListener("close", () => {
+  sock.addEventListener("close", (ev) => {
     if (ws !== sock) return;
     ws = null;
     link = { ...link, usb: false, live: false };
     releaseLocalState();
     renderLink();
+    clientLog("warn", "ws", `WebSocket closed (code=${ev.code}, clean=${ev.wasClean}${ev.reason ? `, reason="${ev.reason}"` : ""}); retrying in ${wsRetryMs} ms`);
     // 401 on upgrade surfaces as an abnormal close; the page fetch tells us if the session expired.
     fetch("/", { method: "HEAD", redirect: "manual" }).then((r) => {
-      if (r.type === "opaqueredirect" || r.status === 302 || r.status === 401) location.href = "/login";
-    }).catch(() => {});
+      if (r.type === "opaqueredirect" || r.status === 302 || r.status === 401) {
+        clientLog("warn", "ws", `Auth check returned ${r.status || r.type}; redirecting to /login`);
+        location.href = "/login";
+      }
+    }).catch((err) => {
+      clientLog("debug", "ws", `Auth HEAD check failed: ${err && err.message ? err.message : err}`);
+    });
     setTimeout(connectWs, wsRetryMs);
     wsRetryMs = Math.min(wsRetryMs * 2, 8000);
   });
@@ -410,7 +583,12 @@ trackpad.addEventListener("click", () => {
 document.addEventListener("pointerlockchange", () => {
   const cap = isCaptured();
   trackpad.classList.toggle("captured", cap);
+  clientLog("debug", "client", `Pointer Lock ${cap ? "acquired" : "released"}`);
   if (!cap) releaseAll();
+});
+
+document.addEventListener("pointerlockerror", () => {
+  clientLog("warn", "client", "Pointer Lock request failed");
 });
 
 function domButtonToBit(btn) {
@@ -865,12 +1043,73 @@ initTheme();
 initPinchMode();
 updateTypeStats();
 
+function initDebugPanel() {
+  if (!debugCard) return;
+  try {
+    if (localStorage.getItem(DEBUG_OPEN_STORAGE_KEY) === "1") debugCard.open = true;
+  } catch {}
+  debugCard.addEventListener("toggle", () => {
+    try { localStorage.setItem(DEBUG_OPEN_STORAGE_KEY, debugCard.open ? "1" : "0"); } catch {}
+    if (debugCard.open && debugAutoScroll && debugAutoScroll.checked && debugLog) {
+      debugLog.scrollTop = debugLog.scrollHeight;
+    }
+  });
+
+  if (debugDiagBtn) {
+    debugDiagBtn.addEventListener("click", () => {
+      debugCard.open = true;
+      if (!wsOpen()) {
+        clientLog("warn", "client", "Cannot run server diagnostics: WebSocket is not open");
+        return;
+      }
+      clientLog("info", "client", "Requested server USB/serial diagnostics...");
+      ws.send(JSON.stringify({ cmd: "diag" }));
+    });
+  }
+  if (debugCopyBtn) {
+    debugCopyBtn.addEventListener("click", async () => {
+      const header = [
+        `Super Mouse Debug Dump (${new Date().toISOString()})`,
+        `URL: ${location.href}`,
+        `UA: ${navigator.userAgent}`,
+        `Meta: ${debugMeta ? debugMeta.textContent : ""}`,
+        "---",
+      ];
+      const body = logEntries.map((e) => `${e.ts} [${e.level.toUpperCase()}] [${e.src}] ${e.msg}`);
+      try {
+        await navigator.clipboard.writeText([...header, ...body].join("\n"));
+        debugCopyBtn.textContent = "Copied";
+        setTimeout(() => { debugCopyBtn.textContent = "Copy Logs"; }, 1200);
+      } catch (err) {
+        clientLog("error", "client", `Copy failed: ${err && err.message ? err.message : err}`);
+      }
+    });
+  }
+  if (debugClearBtn) {
+    debugClearBtn.addEventListener("click", () => {
+      logEntries.length = 0;
+      seenServerLogIds.clear();
+      renderDebugLogFull();
+    });
+  }
+  if (debugVerbose) {
+    debugVerbose.addEventListener("change", () => renderDebugLogFull());
+  }
+}
+
+initDebugPanel();
+
 connectBtn.addEventListener("click", () => {
   if (!wsOpen()) return;
+  const cmd = linkOpen() ? "disconnect" : "connect";
+  clientLog("info", "client", `Clicked ${connectBtn.textContent} -> sending cmd="${cmd}"`);
   if (linkOpen()) releaseAll();
-  ws.send(JSON.stringify({ cmd: linkOpen() ? "disconnect" : "connect" }));
+  ws.send(JSON.stringify({ cmd }));
 });
-releaseBtn.addEventListener("click", releaseAll);
+releaseBtn.addEventListener("click", () => {
+  clientLog("info", "client", "Clicked Release All");
+  releaseAll();
+});
 
 renderLink();
 connectWs();

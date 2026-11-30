@@ -83,7 +83,12 @@ const server = http.createServer((req, res) => {
 
 // Browsers always send Origin on a WebSocket upgrade; require it to match so a
 // foreign page cannot drive the badge with a visitor's cookie.
-attachBadgeLink(server, (req) => !!req.headers.origin && sameOrigin(req) && isAuthed(req));
+attachBadgeLink(server, (req) => {
+  if (!req.headers.origin) return "missing Origin header";
+  if (!sameOrigin(req)) return `origin mismatch (host=${req.headers.host || "?"})`;
+  if (!isAuthed(req)) return "unauthenticated session";
+  return null;
+});
 
 server.listen(PORT, HOST, () => {
   console.log(`Super Mouse web app: http://localhost:${PORT}  (badge USB link is shared by every signed-in browser)`);

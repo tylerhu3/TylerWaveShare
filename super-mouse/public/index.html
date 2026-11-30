@@ -142,6 +142,25 @@
         <p class="hint" id="serialHint">Connecting to the Super Mouse server... Close <code>idf.py monitor</code> on the host: only one app can hold the port.</p>
       </div>
     </section>
+
+    <details class="card debug-card" id="debugCard">
+      <summary class="debug-head">
+        <div class="debug-title">
+          <h2>Debug Log</h2>
+          <span class="pill" id="debugSummaryPill">0 entries</span>
+        </div>
+        <span class="hint">Click to expand USB, serial &amp; WebSocket diagnostics</span>
+      </summary>
+      <div class="debug-actions">
+        <button id="debugDiagBtn" class="btn" type="button" title="Scan USB/serial ports and check host USB errors">Run Diagnostics</button>
+        <button id="debugCopyBtn" class="btn" type="button">Copy Logs</button>
+        <button id="debugClearBtn" class="btn" type="button">Clear</button>
+        <label class="chk debug-chk"><input id="debugVerbose" type="checkbox" /> Verbose</label>
+        <label class="chk debug-chk"><input id="debugAutoScroll" type="checkbox" checked /> Auto-scroll</label>
+      </div>
+      <div class="debug-meta" id="debugMeta">State: initializing...</div>
+      <div class="debug-log" id="debugLog" role="log" aria-live="polite"></div>
+    </details>
   </main>
 
   <script type="module" src="/app.js"></script>

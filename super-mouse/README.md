@@ -41,10 +41,18 @@ cloudflared tunnel --url http://localhost:8765
 
 With no `SM_PASSWORD` and no `data/auth.json`, the first start generates a password and prints it once.
 
+### Raspberry Pi 2 (Headless / Auto-Start)
+For a dedicated Raspberry Pi 2 host that auto-connects to the Waveshare badge over USB, starts this web app on boot, creates a Cloudflare Quick Tunnel URL, and publishes the URL on-screen and off-screen, see [`pi/README.md`](pi/README.md) and run:
+
+```bash
+bash pi/setup.sh
+```
+
 - **Attempt log:** every sign-in (success, wrong password, blocked, sign-out) is appended to
-  `data/login-attempts.jsonl` with IP (`CF-Connecting-IP`), Cloudflare geo headers, reverse DNS, every request header
-  (cookies redacted), and a browser fingerprint from the login page (timezone, languages, screen, GPU, CPU/RAM, canvas
-  hash, UA client hints, battery). Passwords tried are never stored, only their length. The log is shown on `/login`
+  `data/login-attempts.jsonl` with IP (`CF-Connecting-IP`), Cloudflare geo headers, reverse DNS, request headers
+  (auth/cookie headers redacted; `Content-Length` and body-digest headers omitted), and a browser fingerprint from the
+  login page (timezone, languages, screen, GPU, CPU/RAM, canvas hash, UA client hints, battery). Passwords, usernames,
+  and any password-derived metadata (such as length) are never stored or shown. The log is shown on `/login`
   (and via **Access Log** in the controller header).
 - **Public by default:** anyone who opens `/login` sees the table, including your own sign-ins and IP.
   `SM_PUBLIC_LOG=0` shows it only after signing in.

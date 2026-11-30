@@ -59,8 +59,6 @@ export interface Attempt {
   headers: Record<string, string>;
   client?: Record<string, unknown>;
   fingerprint?: string;
-  usernameTried?: string;
-  passwordLength?: number;
 }
 
 interface IpState { fails: number; lastFail: number; lockedUntil: number }
@@ -114,16 +112,23 @@ export async function initAuth(): Promise<void> {
 
   if (fs.existsSync(LOG_FILE)) {
     const byId = new Map<string, number>();
+    const cleanedLines: string[] = [];
+    let dirty = false;
     for (const line of fs.readFileSync(LOG_FILE, "utf8").split("\n")) {
       if (!line.trim()) continue;
       try {
-        const a: Attempt = JSON.parse(line);
+        const { attempt: a, changed } = sanitizeAttempt(JSON.parse(line));
+        if (changed) dirty = true;
+        cleanedLines.push(JSON.stringify(a));
         // A later line with the same id is the reverse-DNS update for that attempt.
         const i = byId.get(a.id);
         if (i !== undefined) { attempts[i] = a; continue; }
         byId.set(a.id, attempts.push(a) - 1);
         replay(a);
       } catch { /* torn last line after a crash */ }
+    }
+    if (dirty) {
+      fs.writeFileSync(LOG_FILE, cleanedLines.join("\n") + (cleanedLines.length ? "\n" : ""), { mode: 0o600 });
     }
     attempts.splice(0, Math.max(0, attempts.length - KEEP_IN_MEMORY));
   }
@@ -214,7 +219,12 @@ export function isHttps(req: http.IncomingMessage): boolean {
   return /"scheme"\s*:\s*"https"/.test(first(req.headers["cf-visitor"]) || "");
 }
 
-const SECRET_HEADERS = new Set(["cookie", "authorization", "proxy-authorization", "cf-access-jwt-assertion"]);
+const SECRET_HEADERS = new Set([
+  "cookie", "authorization", "proxy-authorization", "cf-access-jwt-assertion",
+  "cf-access-client-secret", "x-api-key", "x-auth-token",
+]);
+// Body size / digest headers would let an observer recover password length or content from POST /auth/login.
+const OMIT_HEADERS = new Set(["content-length", "content-md5", "digest", "content-digest", "repr-digest"]);
 const GEO_HEADERS: Record<string, string> = {
   "cf-ipcountry": "country", "cf-ipcontinent": "continent", "cf-ipcity": "city", "cf-region": "region",
   "cf-region-code": "regionCode", "cf-postal-code": "postalCode", "cf-metro-code": "metroCode",
@@ -225,6 +235,44 @@ function cut(s: unknown, n = 512): string {
   return String(s).slice(0, n);
 }
 
+function stripUrlQuery(raw: string | undefined): string | undefined {
+  if (!raw) return raw;
+  const i = raw.search(/[?#]/);
+  return i >= 0 ? raw.slice(0, i) : raw;
+}
+
+// Strips password/credential-leaking fields from historical log records on boot.
+function sanitizeAttempt(raw: Attempt & Record<string, unknown>): { attempt: Attempt; changed: boolean } {
+  let changed = false;
+  if ("passwordLength" in raw) { delete raw.passwordLength; changed = true; }
+  if ("usernameTried" in raw) { delete raw.usernameTried; changed = true; }
+  if (raw.reason === "empty/malformed") { raw.reason = "wrong password"; changed = true; }
+  if (typeof raw.url === "string") {
+    const cleanUrl = stripUrlQuery(raw.url) || "";
+    if (cleanUrl !== raw.url) { raw.url = cleanUrl; changed = true; }
+  }
+  if (typeof raw.referer === "string") {
+    const cleanRef = stripUrlQuery(raw.referer);
+    if (cleanRef !== raw.referer) { raw.referer = cleanRef; changed = true; }
+  }
+  if (raw.headers && typeof raw.headers === "object") {
+    for (const k of Object.keys(raw.headers)) {
+      const lower = k.toLowerCase();
+      if (OMIT_HEADERS.has(lower)) {
+        delete raw.headers[k];
+        changed = true;
+      } else if (SECRET_HEADERS.has(lower) && raw.headers[k] !== "[redacted]") {
+        raw.headers[k] = "[redacted]";
+        changed = true;
+      } else if (lower === "referer" && typeof raw.headers[k] === "string") {
+        const cleanRef = stripUrlQuery(raw.headers[k]) || "";
+        if (cleanRef !== raw.headers[k]) { raw.headers[k] = cleanRef; changed = true; }
+      }
+    }
+  }
+  return { attempt: raw, changed };
+}
+
 function describe(req: http.IncomingMessage): Omit<Attempt, "id" | "time" | "result"> {
   const { ip, source } = clientIp(req);
   const headers: Record<string, string> = {};
@@ -233,7 +281,9 @@ function describe(req: http.IncomingMessage): Omit<Attempt, "id" | "time" | "res
   const clientHints: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) {
     if (v === undefined) continue;
-    const val = cut(Array.isArray(v) ? v.join(", ") : v, 2048);
+    if (OMIT_HEADERS.has(k)) continue;
+    const rawVal = Array.isArray(v) ? v.join(", ") : v;
+    const val = cut(k === "referer" ? stripUrlQuery(rawVal) || "" : rawVal, 2048);
     if (SECRET_HEADERS.has(k)) { headers[k] = "[redacted]"; continue; }
     headers[k] = val;
     if (GEO_HEADERS[k]) geo[GEO_HEADERS[k]] = val;
@@ -247,9 +297,9 @@ function describe(req: http.IncomingMessage): Omit<Attempt, "id" | "time" | "res
     geo, cf, clientHints, headers,
     userAgent: first(req.headers["user-agent"]),
     acceptLanguage: first(req.headers["accept-language"]),
-    referer: first(req.headers["referer"]),
+    referer: stripUrlQuery(first(req.headers["referer"])),
     origin: first(req.headers["origin"]),
-    method: req.method || "", url: cut(req.url || ""), httpVersion: req.httpVersion,
+    method: req.method || "", url: cut(stripUrlQuery(req.url || "") || ""), httpVersion: req.httpVersion,
   };
 }
 
@@ -341,16 +391,12 @@ export function sameOrigin(req: http.IncomingMessage): boolean {
 
 async function handleLogin(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   if (!sameOrigin(req)) { json(res, 403, { error: "bad origin" }); return; }
-  let body: { password?: unknown; username?: unknown; client?: unknown } = {};
-  try { body = JSON.parse(await readBody(req)); } catch { /* recorded as malformed below */ }
+  let body: { password?: unknown; client?: unknown } = {};
+  try { body = JSON.parse(await readBody(req)); } catch { /* recorded as failure below */ }
   const client = sanitizeClient(body.client) as Record<string, unknown> | undefined;
   const fingerprint = typeof client?.fingerprint === "string" ? client.fingerprint : undefined;
   const password = typeof body.password === "string" ? body.password : "";
-  const extra: Partial<Attempt> = {
-    client, fingerprint,
-    usernameTried: typeof body.username === "string" && body.username ? cut(body.username, 128) : undefined,
-    passwordLength: password.length,
-  };
+  const extra: Partial<Attempt> = { client, fingerprint };
 
   const { ip } = clientIp(req);
   const before = lockStatus(ip);
@@ -365,7 +411,7 @@ async function handleLogin(req: http.IncomingMessage, res: http.ServerResponse):
   if (!ok) {
     const s = noteFailure(ip, Date.now());
     const after = lockStatus(ip);
-    record(req, "failure", { ...extra, reason: password ? "wrong password" : "empty/malformed", failCount: s.fails, lockedUntil: after.lockedUntil || undefined });
+    record(req, "failure", { ...extra, reason: "wrong password", failCount: s.fails, lockedUntil: after.lockedUntil || undefined });
     json(res, 401, { error: "wrong password", ...after }, after.locked ? { "Retry-After": String(after.retryAfterSec) } : {});
     return;
   }

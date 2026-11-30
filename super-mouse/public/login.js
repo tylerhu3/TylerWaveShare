@@ -142,7 +142,7 @@ $("loginForm").addEventListener("submit", async (e) => {
     const r = await fetch("/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: $("password").value, username: e.target.username.value, client: await clientInfo }),
+      body: JSON.stringify({ password: $("password").value, client: await clientInfo }),
     });
     const body = await r.json().catch(() => ({}));
     if (r.ok) {
