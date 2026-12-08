@@ -55,6 +55,9 @@ void usb_screen_open(void);
 void host_pick_open(void);
 
 void launcher_start(void);
+/* Syncs the no-light-sleep PM lock to USB VBUS so USB-Serial/JTAG never
+ * sleeps while plugged in (and never double-acquires across boot + timer). */
+void launcher_usb_pm_sync(bool allow_autosync);
 void launcher_screen_off(void);        /* timed out — touch wakes it  */
 void launcher_screen_off_manual(void); /* you turned it off — button only */
 void launcher_screen_toggle(void);

@@ -270,6 +270,25 @@ void launcher_screen_toggle(void) {
     launcher_screen_off_manual();
 }
 
+void launcher_usb_pm_sync(bool allow_autosync) {
+  /* 🚨 Do not let the chip enter light sleep while plugged in.
+   * USB-Serial/JTAG stops when the CPU sleeps, which cuts off serial logs and
+   * causes Windows Code 43 ("Device Descriptor Request Failed") on plug-in.
+   * Single state owner shared by boot (main.c) and the 1 s idle_cb() poll so
+   * booting plugged-in cannot double-acquire port_pm_hold(). */
+  static bool s_usb_held;
+  bool plugged = port_battery_plugged();
+  if (plugged == s_usb_held)
+    return;
+  port_pm_hold(plugged);
+  s_usb_held = plugged;
+  /* 🚨 Plugging in is the badge arriving somewhere, and somewhere is
+   * usually where its WiFi is. port_time_autosync() decides for itself
+   * whether it is due, so this costs nothing when it is not. */
+  if (plugged && allow_autosync)
+    port_time_autosync();
+}
+
 static void idle_cb(lv_timer_t *t) {
   (void)t;
   /* 🚨 The alarm lives outside its app. It has to ring with the Clock app
@@ -278,6 +297,7 @@ static void idle_cb(lv_timer_t *t) {
    * It has to sit **above** the early returns below — with the display off
    * (s_veil) nothing further down is reached. */
   alarm_tick();
+  launcher_usb_pm_sync(true);
 #ifdef BADGE_SIM
   /* 🚨 **A check counts this line** (`tools/sim-alarm-tick-check.py`): set an
    * alarm, turn the display off, and see whether the counting stops. Nothing
@@ -364,25 +384,6 @@ static void batt_log_cb(lv_timer_t *t) {
   (void)t;
   port_battery_log(s_veil ? "idle-off" : "idle-on");
   port_imu_idle_check();
-
-  /* 🚨 Do not let it sleep while plugged in.
-   * USB-Serial-JTAG stops when the CPU does, so the moment light sleep
-   * engages the log cuts out entirely and there is no telling whether the
-   * device is fine or dead (two verification runs were lost to this).
-   * Plugged in, there is no battery to save anyway. */
-  static bool held;
-  bool plugged = port_battery_plugged();
-  if (plugged != held) {
-    port_pm_hold(plugged);
-    /* 🚨 Plugging in is the badge arriving somewhere, and somewhere is
-     * usually where its WiFi is. Housekeeping runs every thirty minutes,
-     * so without this a day out with the clock drifting can go another
-     * half hour after you are home. port_time_autosync() decides for
-     * itself whether it is due, so this costs nothing when it is not. */
-    if (plugged)
-      port_time_autosync();
-    held = plugged;
-  }
   port_uptime_mark();
 }
 
@@ -1081,6 +1082,7 @@ void launcher_home(void) {
 }
 
 void launcher_start(void) {
+  launcher_usb_pm_sync(false);
   build_home();
   /* Power-on goes to the lock screen (the clock). Home needs the handle pulled.
    */

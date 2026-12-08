@@ -573,6 +573,9 @@ void app_main(void)
         .light_sleep_enable = true,
     };
     if (esp_pm_configure(&pm) != ESP_OK) ESP_LOGW(TAG, "power management config failed");
+    /* Booted while plugged in means never sleeping from the start — otherwise
+     * USB-Serial/JTAG drops out before the launcher 1 s poll starts. */
+    launcher_usb_pm_sync(false);
 
     bsp_display_lock(UINT32_MAX);
     splash_show();              /* home appears as the splash finishes */
@@ -626,10 +629,6 @@ void app_main(void)
      * re-verified after switching to actually powering the panel down. */
     xTaskCreate(soak_task, "soak", 4096, NULL, 3, NULL);
 #endif
-    /* Booted while plugged in means never sleeping from the start — otherwise
-     * the log cuts out for the sixty seconds before the launcher timer runs. */
-    if (port_battery_plugged()) port_pm_hold(true);
-
     badge_creds_init();            /* seed the badge if secrets.h has values */
     port_battery_journal_dump();   /* if last night left a record, it goes here */
     port_heap_report("boot");

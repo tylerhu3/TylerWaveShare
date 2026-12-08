@@ -143,6 +143,7 @@ static lv_obj_t *make_btn(lv_obj_t *root, int dx, int dy, int w, int h,
 
 static void enter(lv_obj_t *root) {
   port_crumb(CRUMB_MOUSE);
+  port_pm_hold(true);
   port_perf_hold(true);
   s_prev_src = -1;
   s_prev_link = -1;
@@ -248,6 +249,7 @@ static void leave(void) {
   }
   port_sm_stop();
   port_perf_hold(false);
+  port_pm_hold(false);
   s_link_btn = NULL;
   s_link_lbl = NULL;
   s_src_dot = NULL;
