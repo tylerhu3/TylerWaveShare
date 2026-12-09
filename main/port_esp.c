@@ -329,9 +329,12 @@ void port_task_start(const char *name, void (*fn)(void *), void *arg, int stack)
 }
 
 /* ── sound ───────────────────────────────────────────────────
- * A square wave at a given frequency is all this needs. It is pushed into the
- * ES8311 codec over I2S. */
+ * Square-wave tones and procedural R2-D2/chime SFX pushed into the ES8311
+ * codec over I2S, plus a cooperative ES7210 ambient microphone monitor. */
 #include "esp_codec_dev.h"
+#include <math.h>
+
+extern esp_codec_dev_handle_t badge_mic_handle(void);
 
 #define TONE_SR     16000
 #define TONE_CHUNK  256
@@ -347,13 +350,291 @@ static volatile bool     s_tone_on;
 static int               s_tone_vol = 60;
 static volatile bool     s_tone_held;   /* is an app that uses sound open? */
 
+/* Cooperative I2S arbitration between ES8311 speaker and ES7210 mic monitor */
+static volatile bool     s_mic_mon_want;
+static volatile bool     s_mic_mon_open;
+static volatile bool     s_mic_mon_running;
+static volatile bool     s_audio_spk_want;
+static SemaphoreHandle_t s_audio_mu;
+static portMUX_TYPE      s_audio_spin = portMUX_INITIALIZER_UNLOCKED;
+
+static void audio_lock(void)
+{
+    if (!s_audio_mu) {
+        SemaphoreHandle_t m = xSemaphoreCreateMutex();
+        portENTER_CRITICAL(&s_audio_spin);
+        if (!s_audio_mu) { s_audio_mu = m; m = NULL; }
+        portEXIT_CRITICAL(&s_audio_spin);
+        if (m) vSemaphoreDelete(m);
+    }
+    if (s_audio_mu) xSemaphoreTake(s_audio_mu, portMAX_DELAY);
+}
+
+static void audio_unlock(void)
+{
+    if (s_audio_mu) xSemaphoreGive(s_audio_mu);
+}
+
+/* Pending procedural SFX request (written by UI, consumed by tone_task) */
+static volatile badge_sfx_t s_sfx_req_id;
+static volatile int         s_sfx_req_param;
+static volatile uint32_t    s_sfx_req_seq;
+static volatile bool        s_sfx_playing;
+
+static uint32_t s_sfx_rng = 0x5A17C3E9u;
+static inline float sfx_noise(void)
+{
+    uint32_t x = s_sfx_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s_sfx_rng = x;
+    return ((float)(int32_t)x) * (1.0f / 2147483648.0f);
+}
+
+/* Synthesizes one procedural SFX directly into the open ES8311 codec. */
+static void sfx_render(badge_sfx_t id, int param, int16_t *buf)
+{
+    static const float TWO_PI = 6.2831853f;
+    float dur_s = 0.25f;
+    switch (id) {
+        case SFX_CHIRP_HAPPY:   dur_s = 0.28f; break;
+        case SFX_CHIRP_ANNOYED: dur_s = 0.30f; break;
+        case SFX_PURR:          dur_s = 0.48f; break;
+        case SFX_SIGH:          dur_s = 0.54f; break;
+        case SFX_YAWN:          dur_s = 0.66f; break;
+        case SFX_STARTLE:       dur_s = 0.22f; break;
+        case SFX_DIZZY:         dur_s = 0.58f; break;
+        case SFX_PANIC:         dur_s = 0.36f; break;
+        case SFX_PERK:          dur_s = 0.22f; break;
+        case SFX_CHIME_BREAK:   dur_s = 0.64f; break;
+        case SFX_GRUMPY:        dur_s = 0.34f; break;
+        case SFX_FAINT:         dur_s = 0.64f; break;
+        case SFX_SIP_GLUG:      dur_s = 0.14f; break;
+        case SFX_CELEBRATE:     dur_s = 0.72f; break;
+        case SFX_NONE:          return;
+    }
+
+    int total = (int)(dur_s * TONE_SR);
+    float ph = 0.0f, ph2 = 0.0f, lp = 0.0f;
+    float gain = 11500.0f * (float)s_tone_vol / 100.0f;
+    uint32_t start_seq = s_sfx_req_seq;
+
+    for (int base = 0; base < total; base += TONE_CHUNK) {
+        if (tone_muted() || s_sfx_req_seq != start_seq || port_rec_active()) break;
+        int n = total - base;
+        if (n > TONE_CHUNK) n = TONE_CHUNK;
+
+        for (int i = 0; i < n; i++) {
+            float t = (float)(base + i) / (float)TONE_SR;
+            float u = t / dur_s;
+            float env = 1.0f;
+            if (u < 0.06f) env = u / 0.06f;
+            else if (u > 0.85f) env = (1.0f - u) / 0.15f;
+
+            float f = 600.0f;
+            float s = 0.0f;
+
+            switch (id) {
+                case SFX_CHIRP_HAPPY: {
+                    if (u < 0.45f) {
+                        float k = u / 0.45f;
+                        f = 680.0f + 760.0f * k + 65.0f * sinf(TWO_PI * 34.0f * t);
+                        env = sinf(3.1415926f * k);
+                    } else if (u < 0.56f) {
+                        env = 0.0f;
+                    } else {
+                        float k = (u - 0.56f) / 0.44f;
+                        f = 960.0f + 980.0f * k * k + 50.0f * sinf(TWO_PI * 42.0f * t);
+                        env = sinf(3.1415926f * k);
+                    }
+                    ph += TWO_PI * f / TONE_SR;
+                    s = sinf(ph) * 0.78f + sinf(ph * 2.0f) * 0.22f;
+                    break;
+                }
+                case SFX_CHIRP_ANNOYED: {
+                    if (u < 0.52f) {
+                        float k = u / 0.52f;
+                        f = 780.0f - 370.0f * k + 45.0f * sinf(TWO_PI * 28.0f * t);
+                        env = sinf(3.1415926f * k);
+                    } else {
+                        float k = (u - 0.52f) / 0.48f;
+                        f = 540.0f - 230.0f * k;
+                        env = sinf(3.1415926f * k);
+                    }
+                    ph += TWO_PI * f / TONE_SR;
+                    /* Slightly nasal triangle-like harmonic for cheeky chirp */
+                    s = sinf(ph) * 0.65f + sinf(ph * 3.0f) * 0.28f;
+                    break;
+                }
+                case SFX_PURR: {
+                    f = 124.0f + 10.0f * sinf(TWO_PI * 3.0f * t);
+                    ph += TWO_PI * f / TONE_SR;
+                    float flutter = 0.55f + 0.45f * sinf(TWO_PI * 27.0f * t);
+                    s = (sinf(ph) * 0.70f + sinf(ph * 2.0f) * 0.30f) * flutter * 0.75f;
+                    break;
+                }
+                case SFX_SIGH: {
+                    f = 440.0f * (1.0f - 0.55f * u);
+                    ph += TWO_PI * f / TONE_SR;
+                    lp += (sfx_noise() - lp) * 0.14f;
+                    env = sinf(3.1415926f * u);
+                    s = sinf(ph) * 0.45f + lp * 0.70f;
+                    break;
+                }
+                case SFX_YAWN: {
+                    float hump = sinf(3.1415926f * u);
+                    f = 240.0f + 330.0f * hump - 60.0f * u;
+                    ph += TWO_PI * f / TONE_SR;
+                    lp += (sfx_noise() - lp) * 0.10f;
+                    env = hump;
+                    s = sinf(ph) * 0.68f + sinf(ph * 2.0f) * 0.14f + lp * 0.32f;
+                    break;
+                }
+                case SFX_STARTLE: {
+                    if (u < 0.35f) f = 620.0f + 1450.0f * (u / 0.35f);
+                    else           f = 2070.0f - 1080.0f * ((u - 0.35f) / 0.65f);
+                    f += 90.0f * sinf(TWO_PI * 55.0f * t);
+                    ph += TWO_PI * f / TONE_SR;
+                    s = sinf(ph) * 0.85f + sinf(ph * 2.0f) * 0.15f;
+                    break;
+                }
+                case SFX_DIZZY: {
+                    f = (660.0f - 180.0f * u) + 240.0f * sinf(TWO_PI * 10.5f * t);
+                    ph += TWO_PI * f / TONE_SR;
+                    s = sinf(ph) * 0.80f + sinf(ph * 2.0f) * 0.20f;
+                    break;
+                }
+                case SFX_PANIC: {
+                    int step = (int)(u * 6.0f);
+                    f = (step & 1) ? (1680.0f + 120.0f * sinf(TWO_PI * 40.0f * t))
+                                   : (1120.0f + 90.0f * sinf(TWO_PI * 35.0f * t));
+                    ph += TWO_PI * f / TONE_SR;
+                    s = sinf(ph) * 0.72f + sinf(ph * 2.0f) * 0.28f;
+                    break;
+                }
+                case SFX_PERK: {
+                    if (u < 0.42f) {
+                        float k = u / 0.42f;
+                        f = 620.0f + 260.0f * k;
+                        env = sinf(3.1415926f * k);
+                    } else if (u < 0.55f) {
+                        env = 0.0f;
+                    } else {
+                        float k = (u - 0.55f) / 0.45f;
+                        f = 920.0f + 380.0f * k;
+                        env = sinf(3.1415926f * k);
+                    }
+                    ph += TWO_PI * f / TONE_SR;
+                    s = sinf(ph) * 0.85f + sinf(ph * 2.0f) * 0.15f;
+                    break;
+                }
+                case SFX_CHIME_BREAK: {
+                    static const float N[4] = { 523.25f, 659.25f, 783.99f, 1046.50f };
+                    int idx = (int)(u * 4.0f);
+                    if (idx > 3) idx = 3;
+                    float loc = u * 4.0f - (float)idx;
+                    f = N[idx];
+                    ph  += TWO_PI * f / TONE_SR;
+                    ph2 += TWO_PI * (f * 2.0f) / TONE_SR;
+                    env = expf(-loc * 3.2f) * (loc < 0.05f ? loc / 0.05f : 1.0f);
+                    s = sinf(ph) * 0.72f + sinf(ph2) * 0.28f;
+                    break;
+                }
+                case SFX_GRUMPY: {
+                    float loc = (u < 0.45f) ? (u / 0.45f)
+                              : (u > 0.55f ? (u - 0.55f) / 0.45f : -1.0f);
+                    if (loc < 0.0f) {
+                        env = 0.0f;
+                    } else {
+                        f = (u < 0.5f ? 260.0f : 230.0f) - 55.0f * loc;
+                        env = sinf(3.1415926f * loc);
+                    }
+                    ph += TWO_PI * f / TONE_SR;
+                    s = sinf(ph) * 0.60f + sinf(ph * 2.0f) * 0.25f + sinf(ph * 3.0f) * 0.15f;
+                    break;
+                }
+                case SFX_FAINT: {
+                    f = 840.0f * expf(-1.9f * u) + 30.0f * sinf(TWO_PI * 12.0f * t) * (1.0f - u);
+                    ph += TWO_PI * f / TONE_SR;
+                    s = sinf(ph) * 0.80f + sinf(ph * 2.0f) * 0.15f;
+                    break;
+                }
+                case SFX_SIP_GLUG: {
+                    int p = param < 0 ? 0 : (param > 100 ? 100 : param);
+                    float f0 = 310.0f + (float)p * 4.2f;
+                    f = f0 * (1.0f + 0.72f * u * u);
+                    ph += TWO_PI * f / TONE_SR;
+                    env = sinf(3.1415926f * u);
+                    s = sinf(ph) * 0.85f + sinf(ph * 2.0f) * 0.15f;
+                    break;
+                }
+                case SFX_CELEBRATE: {
+                    static const float N[5] = { 523.25f, 659.25f, 783.99f, 1046.50f, 1318.51f };
+                    int idx = (int)(u * 5.0f);
+                    if (idx > 4) idx = 4;
+                    float loc = u * 5.0f - (float)idx;
+                    f = N[idx];
+                    ph  += TWO_PI * f / TONE_SR;
+                    ph2 += TWO_PI * (f * 2.0f) / TONE_SR;
+                    env = expf(-loc * 2.6f) * (loc < 0.06f ? loc / 0.06f : 1.0f);
+                    s = sinf(ph) * 0.68f + sinf(ph2) * 0.32f;
+                    break;
+                }
+                case SFX_NONE:
+                    env = 0.0f;
+                    break;
+            }
+            if (ph > TWO_PI * 64.0f) ph -= TWO_PI * 64.0f;
+            if (ph2 > TWO_PI * 64.0f) ph2 -= TWO_PI * 64.0f;
+
+            float out = s * env * gain;
+            if (out > 30000.0f) out = 30000.0f;
+            else if (out < -30000.0f) out = -30000.0f;
+            buf[i] = (int16_t)out;
+        }
+        for (int i = n; i < TONE_CHUNK; i++) buf[i] = 0;
+        esp_codec_dev_write(s_spk, buf, TONE_CHUNK * sizeof(int16_t));
+    }
+}
+
+static void tone_wait_mic_yield(void)
+{
+    s_audio_spk_want = true;
+    for (int i = 0; i < 25 && s_mic_mon_open; i++) vTaskDelay(pdMS_TO_TICKS(10));
+}
+
 static void tone_task(void *arg)
 {
     (void)arg;
-    static int16_t buf[TONE_CHUNK];
+    int16_t buf[TONE_CHUNK];
     uint32_t phase = 0;
+    uint32_t seen_seq = 0;
 
     while (1) {
+        if (s_sfx_req_seq != seen_seq) {
+            seen_seq = s_sfx_req_seq;
+            badge_sfx_t id = s_sfx_req_id;
+            int param = s_sfx_req_param;
+            if (id != SFX_NONE && !tone_muted() && !port_rec_active() && s_spk) {
+                s_sfx_playing = true;
+                tone_wait_mic_yield();
+                codec_open();
+                if (s_codec_open) {
+                    sfx_render(id, param, buf);
+                    s_tone_last_us = esp_timer_get_time();
+                }
+                s_sfx_playing = false;
+                if (s_mic_mon_want && !s_tone_on && !s_tone_held && s_sfx_req_seq == seen_seq) {
+                    codec_close();
+                    s_audio_spk_want = false;
+                }
+            } else {
+                s_audio_spk_want = s_tone_on;
+            }
+            continue;
+        }
+
         if (!s_tone_on || !s_spk) {
             phase = 0;
             /* 🚨 Opening the codec for every sound loses the first one
@@ -364,11 +645,19 @@ static void tone_task(void *arg)
              * extended — twenty seconds of silence is not idling, so it
              * closes then. */
             int64_t idle = s_tone_held ? 20000000 : 3000000;
-            if (s_codec_open && (tone_muted() || esp_timer_get_time() - s_tone_last_us > idle))
+            if (s_mic_mon_want && !s_tone_held) idle = 120000;
+            if (s_codec_open && (tone_muted() || esp_timer_get_time() - s_tone_last_us > idle)) {
                 codec_close();
+                s_audio_spk_want = false;
+            }
+            if (!s_codec_open) s_audio_spk_want = false;
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
+        tone_wait_mic_yield();
+        if (!s_codec_open) codec_open();
+        if (!s_codec_open) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+
         uint32_t hz = s_tone_hz ? s_tone_hz : 1000;
         uint32_t period = TONE_SR / hz;          /* samples in one cycle */
         if (period < 2) period = 2;
@@ -379,19 +668,182 @@ static void tone_task(void *arg)
             if (++phase >= period) phase = 0;
         }
         esp_err_t we = esp_codec_dev_write(s_spk, buf, sizeof(buf));
-    if (we != ESP_OK) { static int c; if (c++ % 50 == 0) ESP_LOGE("tone", "write failed: %s", esp_err_to_name(we)); }
+        if (we != ESP_OK) { static int c; if (c++ % 50 == 0) ESP_LOGE("tone", "write failed: %s", esp_err_to_name(we)); }
     }
 }
 
 void port_tone_init(void)
 {
     if (s_spk) return;
-    s_spk = bsp_audio_codec_speaker_init();
+    audio_lock();
     if (!s_spk) {
-        ESP_LOGW("tone", "speaker init failed — carrying on without sound");
-        return;
+        s_spk = bsp_audio_codec_speaker_init();
+        if (!s_spk) {
+            ESP_LOGW("tone", "speaker init failed — carrying on without sound");
+        } else {
+            xTaskCreate(tone_task, "tone", 5120, NULL, 6, NULL);   /* the codec is opened when needed */
+        }
     }
-    xTaskCreate(tone_task, "tone", 3072, NULL, 6, NULL);   /* the codec is opened when needed */
+    audio_unlock();
+}
+
+void port_sfx_play(badge_sfx_t id, int param)
+{
+    if (id == SFX_NONE || tone_muted() || port_rec_active()) return;
+    if (!s_spk) port_tone_init();
+    if (!s_spk) return;
+    s_sfx_req_id = id;
+    s_sfx_req_param = param;
+    s_audio_spk_want = true;
+    s_sfx_req_seq++;
+}
+
+bool port_sfx_busy(void) { return s_sfx_playing; }
+
+/* ── Ambient ES7210 microphone monitor ─────────────────────── */
+static volatile int  s_mic_rms;
+static volatile bool s_mic_clap;
+static volatile bool s_mic_voice;
+
+static void mic_mon_task(void *arg)
+{
+    (void)arg;
+    int16_t pcm[256];
+    esp_codec_dev_handle_t mic = NULL;
+    float floor_ema = 220.0f;
+    int warmup = 0;
+    int voice_streak = 0;
+    int64_t clap_cd_us = 0;
+    int64_t voice_cd_us = 0;
+
+    while (s_mic_mon_want) {
+        if (port_rec_active() || s_audio_spk_want || s_codec_open) {
+            if (s_mic_mon_open && mic) {
+                audio_lock();
+                esp_codec_dev_close(mic);
+                s_mic_mon_open = false;
+                audio_unlock();
+            }
+            voice_streak = 0;
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+
+        if (!s_mic_mon_open) {
+            audio_lock();
+            if (!mic) mic = badge_mic_handle();
+            if (!mic || port_rec_active() || s_audio_spk_want || s_codec_open) {
+                audio_unlock();
+                vTaskDelay(pdMS_TO_TICKS(80));
+                continue;
+            }
+            esp_codec_dev_sample_info_t fs = {
+                .sample_rate = TONE_SR, .channel = 1, .bits_per_sample = 16,
+            };
+            esp_err_t oe = esp_codec_dev_open(mic, &fs);
+            if (oe == ESP_OK) {
+                esp_codec_dev_set_in_gain(mic, 28.0f);
+                s_mic_mon_open = true;
+            }
+            audio_unlock();
+            if (oe != ESP_OK) {
+                vTaskDelay(pdMS_TO_TICKS(80));
+                continue;
+            }
+            warmup = 10; /* ~160 ms skip after codec open to ignore pop transient */
+            voice_streak = 0;
+        }
+
+        if (esp_codec_dev_read(mic, pcm, sizeof(pcm)) != ESP_OK) {
+            audio_lock();
+            if (s_mic_mon_open && mic) {
+                esp_codec_dev_close(mic);
+                s_mic_mon_open = false;
+            }
+            audio_unlock();
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+
+        if (warmup > 0) {
+            warmup--;
+            continue;
+        }
+
+        int32_t peak = 0;
+        int64_t sum = 0;
+        for (int i = 0; i < 256; i++) {
+            int32_t a = pcm[i] < 0 ? -pcm[i] : pcm[i];
+            if (a > peak) peak = a;
+            sum += a;
+        }
+        float avg = (float)sum / 256.0f;
+        /* Slow adaptive ambient floor tracks room noise without chasing claps */
+        if (avg < floor_ema * 2.5f + 300.0f) {
+            floor_ema = floor_ema * 0.96f + avg * 0.04f;
+        }
+        int scaled = (int)(avg * 0.25f);
+        if (scaled > 1000) scaled = 1000;
+        s_mic_rms = (s_mic_rms * 3 + scaled) / 4;
+
+        int64_t now = esp_timer_get_time();
+        bool loud_clap = (peak > 5400 && avg > floor_ema * 3.8f + 420.0f);
+        if (loud_clap && now > clap_cd_us) {
+            s_mic_clap = true;
+            clap_cd_us = now + 950000LL;
+            voice_streak = 0;
+        } else if (!loud_clap && avg > floor_ema * 1.85f + 150.0f && peak < 9500) {
+            if (++voice_streak >= 14 && now > voice_cd_us) {
+                s_mic_voice = true;
+                voice_cd_us = now + 1800000LL;
+                voice_streak = 0;
+            }
+        } else if (voice_streak > 0) {
+            voice_streak--;
+        }
+    }
+
+    if (s_mic_mon_open && mic) {
+        audio_lock();
+        esp_codec_dev_close(mic);
+        s_mic_mon_open = false;
+        audio_unlock();
+    }
+    s_mic_rms = 0;
+    s_mic_mon_running = false;
+    vTaskDelete(NULL);
+}
+
+void port_mic_monitor_enable(bool on)
+{
+    s_mic_mon_want = on;
+    if (on && !s_mic_mon_running && !port_rec_active()) {
+        /* Initialize speaker + shared I2S bus + mic handle serially before
+         * spawning mic_mon_task so bsp_audio_init() can never race across cores. */
+        port_tone_init();
+        audio_lock();
+        (void)badge_mic_handle();
+        audio_unlock();
+
+        s_mic_clap = false;
+        s_mic_voice = false;
+        s_mic_mon_running = true;
+        if (xTaskCreate(mic_mon_task, "mic_mon", 4096, NULL, 4, NULL) != pdPASS) {
+            s_mic_mon_running = false;
+            ESP_LOGW("mic", "mic_mon task create failed");
+        }
+    }
+}
+
+bool port_mic_poll(port_mic_info_t *out)
+{
+    if (!out) return false;
+    out->rms = s_mic_rms;
+    out->clap = s_mic_clap;
+    out->voice = s_mic_voice;
+    s_mic_clap = false;
+    s_mic_voice = false;
+    return s_mic_mon_running;
 }
 
 void port_tone_freq(uint32_t hz)  { s_tone_hz = hz; }
@@ -399,7 +851,8 @@ void port_tone_freq(uint32_t hz)  { s_tone_hz = hz; }
  * it, and it reopens when needed. How long opening takes goes in the log. */
 static void codec_open(void)
 {
-    if (s_codec_open || !s_spk) return;
+    audio_lock();
+    if (s_codec_open || !s_spk) { audio_unlock(); return; }
     int64_t t0 = esp_timer_get_time();
     esp_codec_dev_sample_info_t fs = { .sample_rate = TONE_SR, .channel = 1, .bits_per_sample = 16 };
     esp_err_t oe = esp_codec_dev_open(s_spk, &fs);
@@ -408,18 +861,22 @@ static void codec_open(void)
          * to disable a channel that was never enabled, which produces
          * i2s_channel_disable errors (fifteen of them in the self-test). */
         ESP_LOGW("tone", "speaker open failed: %s — recording has the I2S. Skipping sound only", esp_err_to_name(oe));
+        audio_unlock();
         return;
     }
     esp_codec_dev_set_out_vol(s_spk, s_tone_vol);
     s_codec_open = true;
+    audio_unlock();
     ESP_LOGI("tone", "codec opened in %lld ms", (esp_timer_get_time() - t0) / 1000);
 }
 
 static void codec_close(void)
 {
-    if (!s_codec_open || !s_spk) return;
+    audio_lock();
+    if (!s_codec_open || !s_spk) { audio_unlock(); return; }
     esp_codec_dev_close(s_spk);
     s_codec_open = false;
+    audio_unlock();
 }
 
 void port_tone_enable(bool on)
@@ -432,7 +889,11 @@ void port_tone_enable(bool on)
     /* 🚨 Stops the codec being claimed even while muted. */
     if (on && tone_muted()) { s_tone_on = false; return; }
     if (on && !s_spk) port_tone_init();
-    if (on) { codec_open(); s_tone_last_us = esp_timer_get_time(); }
+    if (on) {
+        if (s_mic_mon_open) tone_wait_mic_yield();
+        codec_open();
+        s_tone_last_us = esp_timer_get_time();
+    }
     s_tone_on = on;
 }
 /* Muting used to set the volume to zero and leave the codec open, pushing

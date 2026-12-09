@@ -330,8 +330,8 @@ int launcher_get_timeout(void) { return s_timeout_s; }
 static const badge_app_t *const s_page0[] = {&app_games, &app_orb,   &app_water,
                                              &app_air,   &app_clock, &app_calc};
 static const badge_app_t *const s_page1[] = {&app_mouse, &app_keys, &app_meet,
-                                             &app_cheer, &app_super_mouse,
-                                             &app_panda};
+                                             &app_super_mouse, &app_panda,
+                                             &app_buddy};
 #define PAGE_N 2
 static const badge_app_t *const *const s_pages[PAGE_N] = {s_page0, s_page1};
 static const uint8_t s_page_cnt[PAGE_N] = {

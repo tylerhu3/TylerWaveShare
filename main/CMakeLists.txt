@@ -14,8 +14,8 @@ idf_component_register(
         usb_export.c
         usb_msc.c
         apps/app_alarm.c
+        apps/app_buddy.c
         apps/app_calc.c
-        apps/app_cheer.c
         apps/app_clock.c
         apps/app_games.c
         apps/app_keys.c
@@ -37,8 +37,8 @@ idf_component_register(
         ble/esp_hid_gap.c
         ble/hid_mouse.c
         ble/time_svc.c
+        assets/app_icon_buddy.c
         assets/app_icon_calc.c
-        assets/app_icon_cheer.c
         assets/app_icon_clock.c
         assets/app_icon_earth.c
         assets/app_icon_games.c

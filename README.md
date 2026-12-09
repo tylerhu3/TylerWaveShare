@@ -22,7 +22,7 @@ this repo is maintained independently.
 | **Meet** | Records to flash (~52 min, 16 kHz ADPCM); export as a read-only USB drive of `.WAV` files |
 | **Games** | Bricks, Pinball, Marble, Pop |
 | **Water / Orbit** | Accelerometer fidgets: sloshing water, Moon/Earth/Sun/Jupiter |
-| **CheerLeader / Panda** | Pixel pet; looping panda GIF |
+| **Desk Buddy / Panda** | Desk companion with break reminders; looping panda GIF |
 | **Calc / Settings** | Calculator; brightness, sound, timeout, time zone, Wi-Fi, BLE pairing |
 
 ## Flash

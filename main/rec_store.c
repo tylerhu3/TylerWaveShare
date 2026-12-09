@@ -181,6 +181,14 @@ static bool put_block(const uint8_t *b)
  * is done per recording. */
 static esp_codec_dev_handle_t s_mic;
 
+/* Shared ES7210 handle so ambient mic monitoring and recording reuse one
+ * BSP allocation without leaking I2C/codec control structs. */
+esp_codec_dev_handle_t badge_mic_handle(void)
+{
+    if (!s_mic) s_mic = bsp_audio_codec_microphone_init();
+    return s_mic;
+}
+
 static void mic_task(void *arg)
 {
     (void)arg;
@@ -296,7 +304,8 @@ bool port_rec_start(int lang)
     s_started_us = esp_timer_get_time();
     dir_save();
 
-    /* An open speaker codec fights over the same I2S. Take it down first. */
+    /* An open speaker codec or ambient mic monitor fights over the same I2S. Take both down first. */
+    port_mic_monitor_enable(false);
     port_tone_enable(false);
 
     s_stop_req = false;

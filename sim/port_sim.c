@@ -80,6 +80,43 @@ void port_tone_volume(int percent) { (void)percent; }
 
 /* The simulator has no codec, so there is nothing to hold */
 void port_tone_hold(bool on) { (void)on; }
+
+void port_sfx_play(badge_sfx_t id, int param) {
+  static const char *const NAMES[] = {
+      "none", "chirp_happy", "chirp_annoyed", "purr", "sigh", "yawn",
+      "startle", "dizzy", "panic", "perk", "chime_break", "grumpy",
+      "faint", "sip_glug", "celebrate",
+  };
+  int idx = (int)id;
+  const char *nm = (idx >= 0 && idx < (int)(sizeof(NAMES) / sizeof(NAMES[0])))
+                       ? NAMES[idx]
+                       : "?";
+  fprintf(stderr, "[sfx] %s (%d)\n", nm, param);
+}
+bool port_sfx_busy(void) { return false; }
+
+static bool g_mic_mon_on;
+static int  g_mic_rms;
+static bool g_mic_clap;
+static bool g_mic_voice;
+
+void sim_mic_set(int rms, bool clap, bool voice) {
+  g_mic_rms = rms;
+  if (clap)  g_mic_clap = true;
+  if (voice) g_mic_voice = true;
+}
+
+void port_mic_monitor_enable(bool on) { g_mic_mon_on = on; }
+
+bool port_mic_poll(port_mic_info_t *out) {
+  if (!out) return false;
+  out->rms = g_mic_rms;
+  out->clap = g_mic_clap;
+  out->voice = g_mic_voice;
+  g_mic_clap = false;
+  g_mic_voice = false;
+  return g_mic_mon_on;
+}
 void port_boot_btn_fake(uint32_t ms) { (void)ms; }
 uint32_t port_boot_isr_count(void) { return 0; }
 bool port_tone_codec_open(void) { return false; }

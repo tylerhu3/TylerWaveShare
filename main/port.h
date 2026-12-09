@@ -235,6 +235,40 @@ void port_tone_volume(int percent);
  * on exit, so the codec is already open and the first sound is not lost. */
 void port_tone_hold(bool on);
 
+/* Procedural sound effects synthesized on the ES8311 speaker (no .wav files).
+ * Non-blocking: played by the background audio task so rendering never stalls. */
+typedef enum {
+    SFX_NONE = 0,
+    SFX_CHIRP_HAPPY,    /* bubbly rising R2-D2 chirp */
+    SFX_CHIRP_ANNOYED,  /* sassy cheek-poke squint chirp */
+    SFX_PURR,           /* warm fluttered purr when petted */
+    SFX_SIGH,           /* gentle breathy downward sigh */
+    SFX_YAWN,           /* sleepy rising-then-falling yawn */
+    SFX_STARTLE,        /* startled yelp on clap or desk knock */
+    SFX_DIZZY,          /* wobbly FM warble on shake */
+    SFX_PANIC,          /* frantic alternating trill upside-down */
+    SFX_PERK,           /* curious two-note blip on gentle voice */
+    SFX_CHIME_BREAK,    /* warm harmonic break reminder chime */
+    SFX_GRUMPY,         /* impatient double tap/grunt */
+    SFX_FAINT,          /* power-down dramatic slide */
+    SFX_SIP_GLUG,       /* bubbly water sip glug (param = 0..100 fill %) */
+    SFX_CELEBRATE,      /* joyful sparkling arpeggio celebration */
+} badge_sfx_t;
+
+void port_sfx_play(badge_sfx_t id, int param);
+bool port_sfx_busy(void);
+
+/* Ambient ES7210 microphone level & event monitor (non-blocking).
+ * Yields I2S automatically when speaker SFX or voice recording is active. */
+typedef struct {
+    int  rms;           /* smoothed ambient level 0..1000 */
+    bool clap;          /* latched sharp loud transient (cleared on poll) */
+    bool voice;         /* latched gentle talking/humming (cleared on poll) */
+} port_mic_info_t;
+
+void port_mic_monitor_enable(bool on);
+bool port_mic_poll(port_mic_info_t *out);
+
 /* For tests — press BOOT from software. GPIO0 is a strapping pin, so keep it
  * brief and only while the display is on. */
 void     port_boot_btn_fake(uint32_t ms);
