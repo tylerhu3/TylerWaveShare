@@ -332,11 +332,14 @@ static const badge_app_t *const s_page0[] = {&app_games, &app_orb,   &app_water,
 static const badge_app_t *const s_page1[] = {&app_mouse, &app_keys, &app_meet,
                                              &app_super_mouse, &app_panda,
                                              &app_buddy};
-#define PAGE_N 2
-static const badge_app_t *const *const s_pages[PAGE_N] = {s_page0, s_page1};
+static const badge_app_t *const s_page2[] = {&app_eightball};
+#define PAGE_N 3
+static const badge_app_t *const *const s_pages[PAGE_N] = {s_page0, s_page1,
+                                                          s_page2};
 static const uint8_t s_page_cnt[PAGE_N] = {
     (uint8_t)(sizeof(s_page0) / sizeof(s_page0[0])),
     (uint8_t)(sizeof(s_page1) / sizeof(s_page1[0])),
+    (uint8_t)(sizeof(s_page2) / sizeof(s_page2[0])),
 };
 static uint8_t s_page; /* the page being shown */
 

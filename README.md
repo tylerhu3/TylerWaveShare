@@ -22,6 +22,7 @@ this repo is maintained independently.
 | **Meet** | Records to flash (~52 min, 16 kHz ADPCM); export as a read-only USB drive of `.WAV` files |
 | **Games** | Bricks, Pinball, Marble, Pop |
 | **Water / Orbit** | Accelerometer fidgets: sloshing water, Moon/Earth/Sun/Jupiter |
+| **CheerLeader / Panda** | Pixel pet; looping panda GIF |
 | **Desk Buddy / Panda** | Desk companion with break reminders; looping panda GIF |
 | **Calc / Settings** | Calculator; brightness, sound, timeout, time zone, Wi-Fi, BLE pairing |
 
@@ -34,6 +35,18 @@ To flash this repo, build it:
 cp main/secrets.example.h main/secrets.h   # optional
 idf.py build
 idf.py -p /dev/cu.usbmodem* flash monitor  # /dev/ttyACM0 on Linux, COMx on Windows
+```
+
+Windows one-liner (any terminal, any directory; runs `build` automatically, add `monitor` or `-p COMx` if needed):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command ". 'C:\Espressif\tools\Microsoft.v6.0.2.PowerShell_profile.ps1'; cd 'C:\Users\tyler\Tyler''s Projects\TylerWaveShare'; idf.py flash"
+```
+
+Or from an already-open PowerShell window:
+
+```powershell
+. 'C:\Espressif\tools\Microsoft.v6.0.2.PowerShell_profile.ps1'; cd "C:\Users\tyler\Tyler's Projects\TylerWaveShare"; idf.py flash
 ```
 
 Requires ESP-IDF 5.5+; see [docs/SETUP.md](docs/SETUP.md).

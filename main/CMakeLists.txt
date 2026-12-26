@@ -17,6 +17,7 @@ idf_component_register(
         apps/app_buddy.c
         apps/app_calc.c
         apps/app_clock.c
+        apps/app_eightball.c
         apps/app_games.c
         apps/app_keys.c
         apps/app_meet.c
@@ -41,6 +42,7 @@ idf_component_register(
         assets/app_icon_calc.c
         assets/app_icon_clock.c
         assets/app_icon_earth.c
+        assets/app_icon_eightball.c
         assets/app_icon_games.c
         assets/app_icon_keys.c
         assets/app_icon_meet.c

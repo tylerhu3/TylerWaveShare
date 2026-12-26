@@ -34,6 +34,7 @@ extern const badge_app_t app_orb;         /* planets — pick one of five inside
 extern const badge_app_t app_super_mouse; /* Wi-Fi WebSocket -> BLE HID bridge */
 extern const badge_app_t app_panda;       /* Looping panda.gif player + counter */
 extern const badge_app_t app_buddy;       /* Desk Buddy companion + break reminders */
+extern const badge_app_t app_eightball;   /* Classic Magic 8-Ball oracle */
 
 /* ── multi-tap keypad ─────────────────────────────────────────
  * Old phone style: press a key repeatedly to walk through its letters. It

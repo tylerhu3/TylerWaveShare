@@ -318,6 +318,60 @@ def make_app_icons():
     emit("app_icon_super_mouse", sm, "RGB565A8")
 
     emit("app_icon_buddy", buddy_icon(), "RGB565A8")
+    emit("app_icon_eightball", eightball_icon(), "RGB565A8")
+
+
+def eightball_icon():
+    """Magic 8-Ball — glossy obsidian billiard ball with specular highlight, white medallion, and bold '8'."""
+    S = ICON * 4
+    im = Image.new("RGBA", (S, S), (0x08, 0x0A, 0x12, 255))
+    px = im.load()
+    c = S * 0.5
+    inv_r = 1.0 / (S * 0.5)
+    for y in range(S):
+        ny = (y - c) * inv_r
+        for x in range(S):
+            nx = (x - c) * inv_r
+            r2 = nx * nx + ny * ny
+            if r2 >= 1.0:
+                px[x, y] = (0, 0, 0, 0)
+                continue
+            nz = math.sqrt(max(0.0, 1.0 - r2))
+            ndl = max(0.0, nx * (-0.45) + ny * (-0.54) + nz * 0.71)
+            spec_s = ndl ** 9
+            spec_h = ndl ** 42
+            fres = (1.0 - nz) ** 2.6
+            # Subtle cobalt-blue rim halo so the black 8-ball stands out on night sky
+            cr = min(255, int(10 + ndl * 24 + spec_s * 55 + spec_h * 155 + fres * 32))
+            cg = min(255, int(13 + ndl * 28 + spec_s * 62 + spec_h * 165 + fres * 64))
+            cb = min(255, int(24 + ndl * 40 + spec_s * 82 + spec_h * 185 + fres * 145))
+            px[x, y] = (cr, cg, cb, 255)
+
+    d = ImageDraw.Draw(im)
+    # Subtle cobalt rim accent ring
+    pad = S * 0.025
+    d.ellipse((pad, pad, S - pad, S - pad), outline=(0x3B, 0x7C, 0xFF, 155), width=int(S * 0.024))
+    # Crisp white center medallion
+    mr = S * 0.255
+    d.ellipse((c - mr, c - mr, c + mr, c + mr), fill=(0xF2, 0xF5, 0xFA, 255))
+    # Bold geometric '8' inside the white medallion
+    # Top loop
+    ty = c - S * 0.068
+    tr_o, tr_i = S * 0.082, S * 0.036
+    d.ellipse((c - tr_o, ty - tr_o, c + tr_o, ty + tr_o), fill=(0x10, 0x13, 0x1C, 255))
+    d.ellipse((c - tr_i, ty - tr_i, c + tr_i, ty + tr_i), fill=(0xF2, 0xF5, 0xFA, 255))
+    # Bottom loop (slightly wider)
+    by = c + S * 0.068
+    br_o, br_i = S * 0.096, S * 0.044
+    d.ellipse((c - br_o, by - br_o, c + br_o, by + br_o), fill=(0x10, 0x13, 0x1C, 255))
+    d.ellipse((c - br_i, by - br_i, c + br_i, by + br_i), fill=(0xF2, 0xF5, 0xFA, 255))
+    # Re-punch inner holes cleanly in case loops overlap
+    d.ellipse((c - tr_i, ty - tr_i, c + tr_i, ty + tr_i), fill=(0xF2, 0xF5, 0xFA, 255))
+    d.ellipse((c - br_i, by - br_i, c + br_i, by + br_i), fill=(0xF2, 0xF5, 0xFA, 255))
+
+    im = im.resize((ICON, ICON), Image.LANCZOS)
+    im.putalpha(circle_mask(ICON))
+    return im
 
 
 def buddy_icon():
@@ -398,6 +452,8 @@ def main():
     only = sys.argv[2] if len(sys.argv) >= 3 and sys.argv[1] == "--only" else None
     if only == "buddy":
         emit("app_icon_buddy", buddy_icon(), "RGB565A8")
+    elif only == "eightball":
+        emit("app_icon_eightball", eightball_icon(), "RGB565A8")
     else:
         make_app_icons()
 
@@ -408,7 +464,7 @@ def main():
               "app_icon_calc", "app_icon_games", "app_icon_meet",
               "app_icon_water", "app_icon_moon", "app_icon_earth",
               "app_icon_super_mouse", "app_icon_panda",
-              "app_icon_buddy", "icon_gear"):
+              "app_icon_buddy", "app_icon_eightball", "icon_gear"):
         hdr.append(f"extern const lv_image_dsc_t {n};")
     hdr.append("")
     hdr.append("extern const uint8_t panda_gif_data[];")
